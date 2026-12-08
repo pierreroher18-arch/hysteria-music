@@ -490,7 +490,7 @@ function songSheetBlock(song, stage) {
   if (base.src !== 'lrc') loadLyrics(song); // pour les paroles synchronisées
   const shift = Math.max(-11, Math.min(11, Number(song.shift) || 0));
   const lines = cpParse(base.text);
-  const view = app.sheetView;
+  const view = stage ? app.sheetView : 'full';
   const sh = base.meta || {};
   const bits = [sh.capo ? `Capo ${sh.capo}` : '', sh.tuning && !/^standard$/i.test(sh.tuning) ? `Accordage ${sh.tuning}` : '', shift ? `Tona ${shiftLabel(song)}` : ''].filter(Boolean);
   const inst = curInst();
@@ -506,11 +506,6 @@ function songSheetBlock(song, stage) {
   const on = app.sheetDiag || app.marking || app.sheetZoom !== 1;
   return `
     <div class="sh-tools">
-      ${instSeg()}
-      <div class="seg sm" role="group" aria-label="Affichage">
-        <button data-act="sheet-view" data-v="full" aria-pressed="${view !== 'grid'}">Paroles</button>
-        <button data-act="sheet-view" data-v="grid" aria-pressed="${view === 'grid'}">Grille</button>
-      </div>
       <button class="tchip sh-more-btn${on ? ' dot' : ''}" data-act="sh-more" aria-expanded="${!!app.shMore}" aria-label="Plus d’options">${ED_IC.more}</button>
       ${bits.length ? `<span class="sh-meta">${esc(bits.join(' · '))}</span>` : ''}
     </div>
@@ -530,7 +525,6 @@ function songSheetBlock(song, stage) {
       <button class="btn small ghost" data-act="kara-nudge" data-v="1" aria-label="Avancer d’une seconde">+1 s</button>
       <button class="btn small ghost" data-act="kara-stop" aria-label="Arrêter">${ICON.close}</button>
     </div>` : ''}
-    ${friseHtml(song, lines)}
     ${chords.length ? `<div class="cd-strip">${chords.map((c) => `<figure class="cd"><button data-act="chord-pop" data-v="${esc(c)}" aria-label="${esc(c)}">${chordSvg(c)}</button><figcaption>${esc(c)}</figcaption></figure>`).join('')}</div>` : ''}
     ${app.marking ? '<p class="hint mk-hint">Touche une ligne pour y noter un repère.</p>' : ''}
     <div class="cp${view === 'grid' ? ' grid' : ''}" style="--sz:${app.sheetZoom}">${body}</div>
@@ -1961,7 +1955,7 @@ function leaveTools(next) {
 }
 function openSheet(s) {
   leaveTools(s);
-  if (s.type === 'song' && (!app.sheet || app.sheet.id !== s.id)) { app.inst = null; app.tabKind = null; }
+  if (s.type === 'song' && (!app.sheet || app.sheet.id !== s.id)) { app.inst = null; app.tabKind = null; app.shMore = false; }
   app.sheet = s;
   app.chartEdit = null;
   app.partsEdit = null;
@@ -2082,9 +2076,8 @@ function sheetSong(s) {
         </div>
         <div class="hero-actions">
           <button class="btn primary" data-act="play-song" data-id="${esc(song.id)}">${au ? ICON.pause + 'Pause' : ICON.play + 'Écouter'}</button>
-          ${song.bpm ? `<button class="btn glass${playing ? ' on' : ''}" data-act="metro-toggle" aria-pressed="${playing}">${playing ? ICON.stop : ICON.metro}Click</button>
-          <button class="btn glass" data-act="countin" data-id="${esc(song.id)}">${ICON.count}Décompte</button>` : ''}
           <button class="btn glass" data-act="rep-open">${ICON.stand}Mode répète</button>
+          <a class="btn glass" href="${esc(songsterrUrl(song))}" target="_blank" rel="noopener">${ICON.out}Tablature</a>
           <button class="btn glass" data-act="open-tuner" data-id="${esc(song.id)}">${ICON.tuner}Accorder</button>
         </div>
       </div>
@@ -2103,8 +2096,7 @@ function sheetSong(s) {
             ${LEVELS.map((l) => `<button data-act="set-level" data-v="${l.v}" aria-pressed="${mine === l.v}" ${app.me ? '' : 'disabled'}><i class="lvl-sw-${l.v}"></i>${esc(l.label)}</button>`).join('')}
           </div>
         </section>
-        ${fold('audio', 'Écouter et mémos', media ? String(media) : '', () => audioBlock(song) + `<a class="link-btn ext" href="${esc(link)}" target="_blank" rel="noopener">${ICON.out}Le morceau entier sur YouTube Music</a>`, true)}
-        ${fold('tab', 'Tablature', '', () => tabBlock(song), false)}
+        ${fold('audio', 'Écouter et mémos', media ? String(media) : '', () => audioBlock(song) + `<a class="link-btn ext" href="${esc(link)}" target="_blank" rel="noopener">${ICON.out}Le morceau entier sur YouTube Music</a>`, false)}
         ${fold('notes', 'Notes', notes.length ? String(notes.length) : '', () => `
           ${notes.length ? `<ul class="notes">${notes.map((n) => `
             <li class="note">
@@ -2115,7 +2107,7 @@ function sheetSong(s) {
           <div class="composer">
             <textarea class="input" id="noteText" data-draft="note.${esc(song.id)}" placeholder="Une note pour le groupe" aria-label="Nouvelle note">${esc(draft('note.' + song.id))}</textarea>
             <div><button class="btn" data-act="note-add">Ajouter la note</button></div>
-          </div>`, true)}
+          </div>`, false)}
         ${fold('band', 'Le groupe', `${MEMBERS.filter((m) => (lv[m.id] || 0) >= 3).length}/${MEMBERS.length} prêts`, () => `
           <div class="band-levels">
             ${MEMBERS.map((m) => {
@@ -2508,13 +2500,7 @@ function sheetProfile() {
         <input id="p-role" class="input" data-draft="me.role" data-enter="save-role" value="${esc(draft('me.role', (members[app.me] || {}).role || ''))}" placeholder="ex. Guitare, chœurs">
       </div>
       <div class="form-actions"><button class="btn primary" data-act="save-role">Enregistrer</button></div>
-      <h3 class="block-title">Fiches affichées pour</h3>
-      <div class="seg wrap" role="group" aria-label="Fiches affichées pour">${INSTS.map(([k, l]) => `<button data-act="save-inst" data-v="${k}" aria-pressed="${instOf(app.me) === k}">${l}</button>`).join('')}</div>
-      <p class="hint">Chant : les paroles seules. Basse : la note de basse de chaque accord. Batterie : la structure et les repères.</p>` : ''}
-    <h3 class="block-title">Click et décompte</h3>
-    <div class="seg" role="group" aria-label="Longueur du décompte">${[[1, '1 mesure'], [2, '2 mesures']].map(([v, l]) => `<button data-act="count-bars" data-v="${v}" aria-pressed="${LS.get('hy.countBars', 1) === v}">${l}</button>`).join('')}</div>
-    <div class="seg" role="group" aria-label="Après le décompte" style="margin-top:8px">${[['1', 'Le click continue'], ['0', 'Silence après']].map(([v, l]) => `<button data-act="count-keep" data-v="${v}" aria-pressed="${countKeep() === (v === '1')}">${l}</button>`).join('')}</div>
-    <label class="push-row"><span>Décompte avant le click auto, en scène</span><input type="checkbox" class="switch" data-commit="count-auto" ${LS.get('hy.countAuto', true) ? 'checked' : ''}></label>
+` : ''}
     <h3 class="block-title">Changer de profil</h3>
     <div class="chips">${MEMBERS.map((m) => `<button class="chip" data-act="pick-me" data-id="${m.id}" aria-pressed="${app.me === m.id}">${esc(m.name)}</button>`).join('')}</div>
     <h3 class="block-title">Apparence</h3>
@@ -2604,6 +2590,10 @@ function sheetActivity() {
 // Ce qu'on joue en mode scène : une setlist, ou le programme d'une répète.
 function stageList(st) {
   if (!st) return null;
+  if (st.songId) {
+    const song = D('songs')[st.songId];
+    return song ? { name: 'Répète', kind: 'prog', transitions: {}, target: 0, entries: [{ id: song.id, song }] } : null;
+  }
   if (st.evId) {
     const ev = D('events')[st.evId];
     if (!ev) return null;
@@ -2616,7 +2606,7 @@ function stageList(st) {
   const g = D('gigs')[st.gigId];
   return g ? { name: g.name, kind: 'gig', transitions: g.transitions || {}, target: Number(g.target) || 0, entries: gigEntries(g) } : null;
 }
-const stageSrc = (st) => (st.evId ? 'e:' + st.evId : 'g:' + st.gigId);
+const stageSrc = (st) => (st.songId ? 's:' + st.songId : st.evId ? 'e:' + st.evId : 'g:' + st.gigId);
 function stageIds() {
   const L = stageList(app.stage);
   return L ? L.entries.map((e) => e.id) : [];
@@ -3613,9 +3603,7 @@ const actions = {
     const s = D('songs')[app.sheet && app.sheet.id];
     if (!s) return;
     kara.id = null;
-    app.rep = { id: s.id };
-    keepAwake(true);
-    renderRep();
+    stageStart({ songId: s.id });
   },
   'rep-close'() {
     const r = app.rep;
@@ -5565,7 +5553,7 @@ function instOf(id) {
   if (/chant|voix|vocal/.test(r) && !/guit/.test(r)) return 'chant';
   return 'guitare';
 }
-const curInst = () => (INST_IDS.includes(app.inst) ? app.inst : instOf(app.me));
+const curInst = () => 'guitare';
 // Basse : la note jouée (celle après la barre si l'accord est renversé, sinon la fondamentale).
 function bassName(n) {
   const s = String(n || '');
@@ -5592,7 +5580,7 @@ function drumPartBody(range, start, marks, o) {
 }
 
 /* ----- Blocs repliables de la page morceau ----- */
-app.folds = LS.get('hy.folds', {}) || {};
+app.folds = LS.get('hy.folds2', {}) || {};
 function fold(key, title, extra, body, def) {
   const open = app.folds[key] != null ? !!app.folds[key] : !!def;
   return `<section class="fold${open ? ' open' : ''}" data-fold="${key}">
@@ -5649,7 +5637,6 @@ function homeTools() {
   return `<article class="hm-card hm-tools" aria-label="Outils">
     <button data-act="open-tuner">${ICON.tuner}<span>Accordeur</span></button>
     <button data-act="open-metro">${ICON.metro}<span>Click</span></button>
-    <button data-act="rec-start">${ICON.mic}<span>Mémo vocal</span></button>
   </article>`;
 }
 function homeWork(gigEv) {
@@ -6382,7 +6369,7 @@ Object.assign(actions, {
     const k = el.dataset.k;
     const open = el.getAttribute('aria-expanded') !== 'true';
     app.folds[k] = open;
-    LS.set('hy.folds', app.folds);
+    LS.set('hy.folds2', app.folds);
     renderSheet();
   },
   'inst-view'(el) {
@@ -6401,7 +6388,6 @@ Object.assign(actions, {
   'play-song'(el) {
     const s = D('songs')[el.dataset.id || (app.sheet && app.sheet.id)];
     if (!s) return;
-    app.folds.audio = true; LS.set('hy.folds', app.folds);
     if (player.songId === s.id && player.el && player.el.getAttribute('src')) { player.el.paused ? player.el.play().catch(() => {}) : player.el.pause(); return; }
     const media = audioSources(s);
     const pick = media.find((m) => m.kind === 'audio') || media[0];
@@ -6470,7 +6456,6 @@ Object.assign(actions, {
       const id = await mediaUpload(rec.blob, null, (p) => { rec.p = p; renderSheet(); });
       commit([{ op: 'set', path: ['songs', s.id, 'media', id], value: { id, kind: 'memo', name, by: app.me || '', ts: Date.now(), dur: rec.dur, size: rec.blob.size, type: rec.blob.type } }, ...logOps(`a enregistré un mémo sur « ${s.title} »`, 'memo:' + s.id)]);
       recReset();
-      app.folds.audio = true; LS.set('hy.folds', app.folds);
       openSheet({ type: 'song', id: s.id });
       toast('Mémo gardé pour le groupe');
     } catch {

@@ -2363,7 +2363,6 @@ body[data-tab="accueil"] .next-line { display: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-delay: 0s !important; transition-duration: .001ms !important; }
 }
-@media (min-width: 1000px) { .playbar:has(> .pb-on-page:only-child) { display: none; } .playbar > .pb-on-page { display: none; } }
 body:has(.playbar:not([hidden])) .sheet-wrap.as-page .sheet { padding-bottom: 150px; }
 /* Ajustements après relecture */
 .hm-grid > * { min-width: 0; }
@@ -2610,3 +2609,5 @@ html[data-vt] .sheet-wrap.as-page .sheet { animation: none; }
 .wm-i { margin: 0 -.045em; }
 .sl-row { background: var(--glass); border-color: var(--rim-lo); }
 .sl-row.playing { background: var(--accent-soft); }
+
+.hm-tools { grid-template-columns: repeat(2, 1fr); }
