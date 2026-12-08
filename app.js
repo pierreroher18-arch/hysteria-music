@@ -1972,7 +1972,7 @@ function renderSheet() {
   const wrap = $('#sheetWrap');
   const el = $('#sheet');
   const s = app.sheet;
-  const hide = () => { app.sheet = null; wrap.hidden = true; document.body.style.overflow = ''; ambientUpdate(); };
+  const hide = () => { app.sheet = null; wrap.hidden = true; document.body.style.overflow = ''; document.body.classList.remove('page-open'); ambientUpdate(); };
   if (!s || !app.view) { hide(); return; }
   const fn = {
     song: s.edit ? sheetSongEdit : sheetSong,
@@ -2005,6 +2005,7 @@ function renderSheet() {
   wrap.dataset.type = s.type;
   setTimeout(ambientUpdate, 0);
   if (wrap.classList.contains('as-page') !== page) { wrap.classList.toggle('as-page', page); el.scrollTop = 0; }
+  document.body.classList.toggle('page-open', page);
   wrap.hidden = false;
   document.body.style.overflow = 'hidden';
   patch(el, html);
@@ -2090,7 +2091,7 @@ function sheetSong(s) {
             ${LEVELS.map((l) => `<button data-act="set-level" data-v="${l.v}" aria-pressed="${mine === l.v}" ${app.me ? '' : 'disabled'}><i class="lvl-sw-${l.v}"></i>${esc(l.label)}</button>`).join('')}
           </div>
         </section>
-        ${fold('audio', 'Écouter et mémos', media ? String(media) : '', () => audioBlock(song) + `<a class="link-btn ext" href="${esc(link)}" target="_blank" rel="noopener">${ICON.out}Le morceau entier sur YouTube Music</a>`, false)}
+        ${fold('audio', 'Écouter', media ? String(media) : '', () => audioBlock(song) + `<a class="link-btn ext" href="${esc(link)}" target="_blank" rel="noopener">${ICON.out}Le morceau entier sur YouTube Music</a>`, false)}
         ${fold('notes', 'Notes', notes.length ? String(notes.length) : '', () => `
           ${notes.length ? `<ul class="notes">${notes.map((n) => `
             <li class="note">
@@ -2586,7 +2587,10 @@ function stageList(st) {
   if (!st) return null;
   if (st.songId) {
     const song = D('songs')[st.songId];
-    return song ? { name: 'Répète', kind: 'prog', transitions: {}, target: 0, entries: [{ id: song.id, song }] } : null;
+    if (!song) return null;
+    const nxt = st.next && st.next !== song.id && D('songs')[st.next];
+    const tr = nxt && chainTransition(song.id, nxt.id);
+    return { name: 'Répète', kind: 'prog', target: 0, transitions: tr ? { [song.id + '__' + nxt.id]: tr } : {}, entries: [{ id: song.id, song }, ...(nxt ? [{ id: nxt.id, song: nxt }] : [])] };
   }
   if (st.evId) {
     const ev = D('events')[st.evId];
@@ -2672,6 +2676,7 @@ function renderStage() {
           ${st.scroll ? `<button class="st-mini" data-act="scroll-speed" data-v="-1" aria-label="Plus lent">−</button><span class="st-val">×${String(Math.round(factor * 10) / 10).replace('.', ',')}</span><button class="st-mini" data-act="scroll-speed" data-v="1" aria-label="Plus vite">+</button>` : ''}
         </span>
         <button class="st-btn" data-act="stage-lyrics" aria-pressed="${!!st.lyrics}">Accords et paroles</button>
+        ${st.songId ? `<button class="st-btn" data-act="chain-open" aria-pressed="${!!st.next}">${ICON.next}${st.next && D('songs')[st.next] ? 'Enchaîné avec ' + esc(D('songs')[st.next].title) : 'Enchaîner'}</button>` : ''}
         ${st.lyrics ? `<button class="st-btn" data-act="sheet-view" data-v="${app.sheetView === 'grid' ? 'full' : 'grid'}" aria-pressed="${app.sheetView === 'grid'}">Grille</button>` : ''}
       </div>
       ${st.lyrics ? `<div class="st-lyr">${songSheetBlock(s, true)}</div>` : ''}` : `
@@ -2715,7 +2720,7 @@ function renderStage() {
     <div class="st-body">
       ${songBody}
       <div class="st-next">
-        ${tr ? `<div class="st-tr"><small>Transition</small><b>${esc(tr.title || 'Transition')}</b>${tr.text ? `<p>${esc(tr.text)}</p>` : ''}</div>` : ''}
+        ${tr ? `<div class="st-tr"><small>Transition</small>${tr.title && tr.title !== 'Transition' ? `<b>${esc(tr.title)}</b>` : ''}${tr.text ? `<p>${esc(tr.text)}</p>` : ''}</div>` : ''}
         ${nextHtml}
       </div>
     </div>
@@ -2732,9 +2737,11 @@ function renderStage() {
     </div>
     <div class="st-nav">
       <button data-act="stage-go" data-v="-1" ${st.idx ? '' : 'disabled'} aria-label="Précédent">${ICON.prev}Précédent</button>
+      <button class="st-sig-btn" data-act="sig-open" aria-pressed="${!!st.sigOpen}" aria-label="Envoyer un signal au groupe"><svg viewBox="0 0 24 24"><path d="M4 10v4h3l6 4V6L7 10z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"/></svg><span>Signal</span></button>
       <button data-act="stage-go" data-v="1" ${nextE ? '' : 'disabled'} aria-label="Suivant">Suivant${ICON.next}</button>
     </div>
     </div>
+    ${sigPanel(st)}${chainPanel(st)}
     ${st.locked ? `<div class="st-lock"><button class="st-unlock" data-hold="unlock">${ICON.lock}<span>Maintiens pour déverrouiller</span></button><p>Écran verrouillé : le pédalier marche toujours.</p></div>` : ''}`;
   const body = el.querySelector('.st-body');
   const keep = st.shown === cur.id && body ? body.scrollTop : 0;
@@ -2744,8 +2751,12 @@ function renderStage() {
   el.classList.toggle('themed', !!th);
   if (th) { el.style.setProperty('--moss', th.accent); el.style.setProperty('--moss-ink', inkFor(th.accent)); if (th.bg) el.style.setProperty('--gig-bg', th.bg); else el.style.removeProperty('--gig-bg'); }
   else ['--moss', '--moss-ink', '--gig-bg'].forEach((k) => el.style.removeProperty(k));
+  const act = document.activeElement;
+  const keepId = act && el.contains(act) && act.id ? act.id : '';
+  const keepSel = keepId ? [act.selectionStart, act.selectionEnd] : null;
   el.innerHTML = html;
   el.hidden = false;
+  if (keepId) { const n = document.getElementById(keepId); if (n) { n.focus({ preventScroll: true }); try { n.setSelectionRange(keepSel[0], keepSel[1]); } catch {} } }
   const nb = el.querySelector('.st-body');
   if (nb) nb.scrollTop = keep;
   const now = el.querySelector('.ss-row.now');
@@ -2768,7 +2779,7 @@ function sheetBars(s) {
     if (!l.chunks || !l.chunks.length) return;
     const t = lineText(l);
     if (isTabLine(t)) { bars += 1; return; }
-    bars += t ? 2 : Math.max(1, l.chunks.filter((c) => c.ch).length);
+    bars += t ? 1.65 : Math.max(1, l.chunks.filter((c) => c.ch).length) * 0.85;
   });
   return bars;
 }
@@ -2818,7 +2829,14 @@ function scrollLoop(now) {
     st.lastSet = b.scrollTop;
     return;
   }
-  if (max <= 0 || st.pos >= max) return;
+  if (max <= 0 || st.pos >= max) {
+    if (st.songId && st.next && st.idx === 0) {
+      st.endAt = st.endAt || now;
+      if (now - st.endAt > 1500) { st.endAt = 0; stageGo(1); }
+    }
+    return;
+  }
+  st.endAt = 0;
   const factor = Math.max(0.4, Math.min(2.5, Number(s.scrollx) || 1));
   st.pos = Math.min(max, (st.pos || 0) + (max / scrollDuration(s)) * factor * dt);
   b.scrollTop = st.pos;
@@ -2885,7 +2903,6 @@ async function livePull() {
     toast(join ? `Tu rejoins le groupe : ${what}` : `${live.by ? memberName(live.by) : 'Le groupe'} passe à ${what}`);
   } catch {} finally { livePull.busy = false; }
 }
-setInterval(() => { if (app.stage && document.visibilityState === 'visible') livePull(); }, 1500);
 function stageStart(src) {
   if (metro.playing) metro.stop();
   app.stage = { ...src, idx: 0, auto: LS.get('hy.stageAuto', false), lyrics: LS.get('hy.stageSheet', true), scroll: LS.get('hy.stageScroll', false), paused: false, zoom: LS.get('hy.stageZoom', 1), locked: false, pos: 0, sync: LS.get('hy.stageSync', true), joined: false, hc: LS.get('hy.stageHC', false) };
@@ -2893,13 +2910,14 @@ function stageStart(src) {
   document.body.style.overflow = 'hidden';
   keepAwake(true);
   renderStage();
-  livePull();
+  liveLoop();
   const q = $('#stage .st-nav [data-v="1"]');
   if (q) q.focus({ preventScroll: true });
 }
 function stageExit() {
   if (!app.stage) return;
   app.stage = null;
+  liveWake();
   if (metro.playing) metro.stop();
   keepAwake(false);
   if (!app.sheet) document.body.style.overflow = '';
@@ -3999,7 +4017,7 @@ const actions = {
     LS.set('hy.stageSync', st.sync);
     toast(st.sync ? 'Synchro : tu suis le groupe' : 'Synchro coupée : tu avances seul');
     renderStage();
-    if (st.sync) livePull();
+    if (st.sync) { liveWake(); liveLoop(); }
   },
   'stage-exit'() { stageExit(); },
   'stage-side'() { if (app.stage) { app.stage.side = !app.stage.side; renderStage(); } },
@@ -5870,7 +5888,6 @@ function audioBlock(song) {
         ${m.kind === 'preview' ? '' : `<button class="x" data-act="media-del" data-id="${esc(song.id)}" data-m="${esc(m.id)}" aria-label="Supprimer ${esc(m.name || 'ce fichier')}">${ICON.trash}</button>`}
       </li>`).join('')}</ul>
     <div class="md-add">
-      <button class="btn small" data-act="rec-start" data-id="${esc(song.id)}"><span class="rec-dot"></span>Enregistrer un mémo</button>
       <label class="btn small ghost">${ICON.ul}Ajouter un fichier<input type="file" accept="audio/*" data-file="audio" data-id="${esc(song.id)}" hidden></label>
     </div>
     ${app.upload && app.upload.songId === song.id ? `<p class="hint">Envoi… ${Math.round(app.upload.p * 100)} %</p>` : ''}`;
@@ -6725,6 +6742,18 @@ function txHighlight(text) {
   }).join('\n') + '\n ';
 }
 const TX_PARTS = ['Intro', 'Couplet', 'Pré-refrain', 'Refrain', 'Pont', 'Solo', 'Outro'];
+const TX_ROOTS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const TX_QUALS_BASE = [['', 'majeur'], ['m', 'mineur'], ['7', 'septième'], ['5', 'power chord'], ['m7', 'mineur 7'], ['sus4', 'sus 4'], ['sus2', 'sus 2'], ['add9', 'add 9'], ['maj7', 'majeur 7'], ['7sus4', '7 sus 4'], ['6', 'sixte'], ['9', 'neuvième'], ['m6', 'mineur 6'], ['m9', 'mineur 9'], ['dim', 'diminué'], ['aug', 'augmenté'], ['dim7', 'diminué 7'], ['m7b5', 'demi-diminué'], ['11', 'onzième'], ['13', 'treizième']];
+let TX_QUALS = TX_QUALS_BASE;
+const chordQual = (c) => String(c || '').replace(/^\(?[A-G](?:#|b|♯|♭)?/, '').replace(/\/.*$/, '').replace(/\)$/, '');
+// Les types d'accords dans l'ordre où le groupe s'en sert le plus (toutes vos grilles), sinon l'ordre habituel.
+function txQualOrder(text) {
+  const n = {};
+  const add = (c) => { const q = chordQual(c); n[q] = (n[q] || 0) + 1; };
+  songsList().forEach((s) => { if (s.sheet) cpParse(s.sheet).forEach((l) => (l.chunks || []).forEach((c) => c.ch && add(c.ch))); });
+  txChordsUsed(text, true).forEach(add);
+  TX_QUALS = TX_QUALS_BASE.map((q, i) => ({ q, i, n: n[q[0]] || 0 })).sort((a, b) => b.n - a.n || a.i - b.i).map((x) => x.q);
+}
 const txKey = (id) => 'hy.txdraft.' + id;
 function txOpen(song) {
   const shift = Math.max(-11, Math.min(11, Number(song.shift) || 0));
@@ -6759,10 +6788,13 @@ function txEl() {
   }
   return el;
 }
-function txChordsUsed(text) {
-  const seen = [];
-  String(text).split('\n').forEach((l) => { if (isPlainChordLine(l)) chordCols(l).forEach((c) => { if (CHORD_TOKEN.test(c.name) && !seen.includes(c.name)) seen.push(c.name); }); });
-  return seen;
+function txChordsUsed(text, all) {
+  const list = [];
+  String(text).split('\n').forEach((l) => { if (isPlainChordLine(l)) chordCols(l).forEach((c) => { if (CHORD_TOKEN.test(c.name)) list.push(c.name); }); });
+  if (all) return list;
+  const n = {};
+  list.forEach((c, i) => { if (!n[c]) n[c] = { c, k: 0, i }; n[c].k++; });
+  return Object.values(n).sort((a, b) => b.k - a.k || a.i - b.i).map((x) => x.c);
 }
 function txRender(text) {
   const tx = app.tx;
@@ -6774,7 +6806,9 @@ function txRender(text) {
   const value = text != null ? text : ta ? ta.value : tx.orig;
   const sel = ta ? [ta.selectionStart, ta.selectionEnd, ta.scrollTop, ta.scrollLeft] : null;
   const used = txChordsUsed(value);
-  const common = ['C', 'D', 'E', 'F', 'G', 'A', 'B', 'Am', 'Dm', 'Em'].filter((c) => !used.includes(c));
+  if (!tx.qualsDone) { txQualOrder(value); tx.qualsDone = true; }
+  const root = tx.root || (used[0] && (used[0].match(/^[A-G](?:#|b)?/) || [])[0]) || 'C';
+  if (!tx.root) tx.root = TX_ROOTS.includes(root) ? root : 'C';
   const dirty = value !== tx.orig;
   el.innerHTML = `
     <header class="tx-top">
@@ -6795,7 +6829,9 @@ function txRender(text) {
     </div>` : ''}
     <div class="tx-tools">
       <div class="tx-row"><span class="tx-lab">Partie</span>${TX_PARTS.map((p) => `<button class="tchip" data-act="tx-part" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div>
-      <div class="tx-row"><span class="tx-lab">Accord</span>${[...used, ...common].map((c) => `<button class="tchip chd" data-act="tx-chord" data-v="${esc(c)}">${esc(c)}</button>`).join('')}<input class="tx-other" id="txOther" placeholder="Autre…" maxlength="12" aria-label="Autre accord" autocapitalize="characters" autocomplete="off"></div>
+      ${used.length ? `<div class="tx-row"><span class="tx-lab">Déjà là</span>${used.map((c) => `<button class="tchip chd" data-act="tx-chord" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : ''}
+      <div class="tx-row"><span class="tx-lab">Note</span>${TX_ROOTS.map((r) => `<button class="tchip root" data-act="tx-root" data-v="${r}" aria-pressed="${r === root}">${r}</button>`).join('')}</div>
+      <div class="tx-row"><span class="tx-lab">Accord</span>${TX_QUALS.map(([q, l]) => `<button class="tchip chd" data-act="tx-chord" data-v="${esc(root + q)}" title="${esc(l)}">${esc(root + q)}</button>`).join('')}<input class="tx-other" id="txOther" placeholder="Autre…" maxlength="12" aria-label="Autre accord" autocomplete="off"></div>
     </div>
     <p class="tx-help">Les accords s’écrivent sur la ligne au-dessus des paroles, calés avec des espaces. Pose le curseur sur un mot et touche un accord pour le placer.</p>
     <div class="tx-body ${tx.mode === 'preview' ? 'show-prev' : 'show-edit'}">
@@ -6945,6 +6981,11 @@ Object.assign(actions, {
     txChanged(false);
   },
   'tx-chord'(el) { txInsertChord(el.dataset.v); },
+  'tx-root'(el) {
+    app.tx.root = el.dataset.v;
+    document.querySelectorAll('#txed [data-act="tx-root"]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === app.tx.root)));
+    document.querySelectorAll('#txed .tx-row [data-act="tx-chord"]').forEach((b) => { if (b.closest('.tx-row').querySelector('[data-act="tx-root"]') == null && b.parentElement.querySelector('#txOther')) { const q = TX_QUALS[[...b.parentElement.querySelectorAll('[data-act="tx-chord"]')].indexOf(b)]; if (q) { b.dataset.v = app.tx.root + q[0]; b.textContent = app.tx.root + q[0]; } } });
+  },
   'tx-part'(el) { txInsertPart(el.dataset.v); },
   'tx-transpose'(el) { txTranspose(Number(el.dataset.v)); },
   async 'tx-hist'() {
@@ -6993,10 +7034,198 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+/* ================= Scène en direct : morceau en cours et signaux, par question gardée ouverte ================= */
+// Chaque téléphone en mode scène garde une question ouverte vers le serveur (8 s max) ; le serveur répond
+// dès qu'un autre change de morceau ou envoie un signal. Délai habituel : un tiers à une demi-seconde.
+const SIGNALS = [
+  ['refrain', 'Encore un refrain', '<svg viewBox="0 0 24 24"><path d="M17 3.5l3 3-3 3"/><path d="M20 6.5H8a4 4 0 0 0-4 4v1M7 20.5l-3-3 3-3"/><path d="M4 17.5h12a4 4 0 0 0 4-4v-1"/></svg>'],
+  ['fin', 'On termine', '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>'],
+  ['solo', 'Solo', '<svg viewBox="0 0 24 24"><path d="M14.5 9.5l5-5M18 3l3 3"/><path d="M11.8 8.6c-1.6-1.2-4.2-.9-5.6.8-1 1.2-.7 2.4-1.8 3.4C2.9 14.2 3 16.8 5 18.9c2 2.1 4.7 2.2 6.1.7 1-1.1 2.2-.8 3.4-1.8 1.7-1.4 2-4 .8-5.6"/></svg>'],
+  ['break', 'Break', '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>'],
+  ['plus', 'Plus fort', '<svg viewBox="0 0 24 24"><path d="M4 9.5h4l5-4v13l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>'],
+  ['moins', 'Moins fort', '<svg viewBox="0 0 24 24"><path d="M4 9.5h4l5-4v13l-5-4H4z"/><path d="M16.5 10.5a2.5 2.5 0 0 1 0 3"/></svg>'],
+  ['lent', 'On ralentit', '<svg viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>'],
+  ['vite', 'On accélère', '<svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>'],
+  ['moi', 'Regardez-moi', '<svg viewBox="0 0 24 24"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></svg>'],
+];
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+const live = { on: false, since: 0, seen: 0, ctl: null };
+async function liveLoop() {
+  if (live.on) return;
+  live.on = true;
+  live.since = 0;
+  live.seen = 0;
+  let fails = 0;
+  while (app.stage && app.mode !== 'local') {
+    const st = app.stage;
+    if (!st.sync || document.visibilityState !== 'visible') { await sleepMs(700); continue; }
+    try {
+      live.ctl = new AbortController();
+      const to = setTimeout(() => live.ctl && live.ctl.abort(), 12000);
+      const first = !live.since;
+      const r = await fetch(`${API}?live=1&wait=${first ? 0 : 8000}&since=${live.since}`, { headers: headers(), cache: 'no-store', signal: live.ctl.signal });
+      clearTimeout(to);
+      if (!(r.headers.get('content-type') || '').includes('application/json')) throw new Error('format');
+      const j = await r.json();
+      live.since = Math.max(live.since, Number(j.st) || 0, 1);
+      if (app.stage !== st) continue;
+      liveApply(st, j, first);
+      fails = 0;
+    } catch {
+      if (!app.stage) break;
+      fails++;
+      await sleepMs(Math.min(4000, 500 * fails));
+    }
+  }
+  live.on = false;
+}
+function liveApply(st, j, join) {
+  // Signaux : à l'arrivée on ne rejoue pas les anciens.
+  const sigs = Array.isArray(j.sigs) ? j.sigs : [];
+  if (join) live.seen = Math.max(0, ...sigs.map((x) => Number(x.st) || 0));
+  else {
+    sigs.filter((x) => (Number(x.st) || 0) > live.seen).forEach((x) => {
+      live.seen = Math.max(live.seen, Number(x.st) || 0);
+      if (x.id && x.id === sigSend.last) return; // c'est le nôtre
+      sigShow(x);
+    });
+  }
+  const l = j.live;
+  st.joined = true;
+  if (!l || !st.sync || l.src !== stageSrc(st) || l.k === st.liveK) return;
+  st.liveK = l.k;
+  if (join && Date.now() - (Number(l.t) || 0) > 15 * 60000) return;
+  const ids = stageIds();
+  let n = ids.indexOf(l.id);
+  if (n < 0) n = Math.min(Number(l.i) || 0, ids.length - 1);
+  if (n < 0 || n === st.idx) return;
+  stageGo(n - st.idx, true);
+  const e = stageList(st).entries[n];
+  const what = e.song ? e.song.title : e.item.title;
+  toast(join ? `Tu rejoins le groupe : ${what}` : `${l.by ? memberName(l.by) : 'Le groupe'} passe à ${what}`);
+}
+function liveWake() { if (live.ctl) { try { live.ctl.abort(); } catch {} } }
+function sigSend(code) {
+  const st = app.stage;
+  if (!st) return;
+  if (app.mode === 'local') { toast('Les signaux marchent sur le site en ligne'); return; }
+  if (!st.sync) { toast('Active « Synchro » pour envoyer des signaux'); return; }
+  const id = newId('sg');
+  sigSend.last = id;
+  st.sigOpen = false;
+  renderStage();
+  const name = (SIGNALS.find((x) => x[0] === code) || [])[1] || '';
+  fetch(API, { method: 'POST', headers: headers(), body: JSON.stringify({ signal: { code, by: app.me || '', id } }) })
+    .then((r) => toast(r.ok ? `« ${name} » envoyé au groupe` : 'Signal pas parti, réessaie'))
+    .catch(() => toast('Signal pas parti : pas de réseau'));
+}
+// Un signal reçu : en grand, par-dessus tout, quelques secondes.
+function sigShow(x) {
+  const s = SIGNALS.find((y) => y[0] === x.code);
+  if (!s) return;
+  let el = document.getElementById('sigShow');
+  if (!el) {
+    el = document.createElement('button');
+    el.id = 'sigShow';
+    el.className = 'sig-show';
+    el.setAttribute('aria-live', 'assertive');
+    el.addEventListener('click', () => { el.hidden = true; });
+    document.body.appendChild(el);
+  }
+  el.innerHTML = `<span class="sg-ico">${s[2]}</span><b>${esc(s[1])}</b><small>${x.by ? esc(memberName(x.by)) : 'Le groupe'}</small><i class="sg-bar"></i>`;
+  el.dataset.code = x.code;
+  el.hidden = false;
+  el.classList.remove('in'); void el.offsetWidth; el.classList.add('in');
+  try { if (navigator.vibrate) navigator.vibrate([90, 60, 90]); } catch {}
+  clearTimeout(sigShow.t);
+  sigShow.t = setTimeout(() => { el.hidden = true; }, 5000);
+}
+function sigPanel(st) {
+  if (!st.sigOpen) return '';
+  return `<div class="st-sigs" role="dialog" aria-label="Envoyer un signal au groupe">
+    <div class="st-sigs-h"><b>Signal au groupe</b><button class="st-mini" data-act="sig-close" aria-label="Fermer">${ICON.close}</button></div>
+    <div class="st-sigs-g">${SIGNALS.map(([k, l, ico]) => `<button class="st-sig" data-act="sig-send" data-v="${k}">${ico}<span>${esc(l)}</span></button>`).join('')}</div>
+    ${!st.sync || app.mode === 'local' ? '<p class="st-hint">Active « Synchro » (en bas) pour que les autres le reçoivent.</p>' : ''}
+  </div>`;
+}
+
+/* ----- Répète : enchaîner deux morceaux, avec la transition entre les deux ----- */
+function chainTransition(a, b) {
+  const own = ((D('songs')[a] || {}).trans || {})[b];
+  if (own && (own.text || own.title)) return own;
+  for (const g of gigsList()) { const t = (g.transitions || {})[a + '__' + b]; if (t) return t; }
+  return null;
+}
+function chainPanel(st) {
+  if (!st.chainOpen || !st.songId) return '';
+  const a = D('songs')[st.songId];
+  const q = fold2(st.chainQ || '');
+  const list = songsList().filter((s) => s.id !== st.songId && (!q || fold2(`${s.title} ${s.artist}`).includes(q))).slice(0, 60);
+  const b = st.next && D('songs')[st.next];
+  const tr = b ? chainTransition(a.id, b.id) : null;
+  return `<div class="st-chain" role="dialog" aria-label="Enchaîner avec un autre morceau">
+    <div class="st-sigs-h"><b>Enchaîner « ${esc(a.title)} » avec…</b><button class="st-mini" data-act="chain-close" aria-label="Fermer">${ICON.close}</button></div>
+    ${b ? `<div class="ch-cur"><span>Ensuite : <b>${esc(b.title)}</b>${b.bpm ? ` · ${b.bpm} bpm` : ''}</span><button class="st-mini wide" data-act="chain-drop">Retirer</button></div>
+      <label class="ch-lab" for="chainTr">Comment on passe de l’un à l’autre</label>
+      <textarea id="chainTr" class="ch-tr" maxlength="300" placeholder="ex. on garde le Mi de la fin, la batterie relance sur 4 temps">${esc(st.chainTr != null ? st.chainTr : (tr && tr.text) || '')}</textarea>
+      <div class="ch-acts"><button class="st-btn on" data-act="chain-save">Garder la transition</button></div>` : ''}
+    <input class="ch-q" id="chainQ" placeholder="Chercher un morceau" value="${esc(st.chainQ || '')}" autocomplete="off" aria-label="Chercher un morceau">
+    <div class="ch-list">${list.map((s) => `<button class="ch-row${st.next === s.id ? ' on' : ''}" data-act="chain-pick" data-id="${esc(s.id)}"><span>${esc(s.title)}</span><small>${esc(s.artist)}${s.bpm ? ` · ${s.bpm} bpm` : ''}</small></button>`).join('')}</div>
+  </div>`;
+}
+
+/* ----- Lumières chaudes qui bougent au hasard derrière le verre ----- */
+function warmLights() {
+  const amb = document.querySelector('.amb');
+  if (!amb || reducedMotion()) return;
+  const move = (b) => {
+    if (document.visibilityState !== 'visible') { setTimeout(() => move(b), 2000); return; }
+    const d = 6 + Math.random() * 8;
+    b.style.transition = `transform ${d}s cubic-bezier(.45,.05,.55,.95), opacity ${d}s ease-in-out`;
+    b.style.transform = `translate(${(Math.random() * 70 - 35).toFixed(1)}vw, ${(Math.random() * 70 - 35).toFixed(1)}vh) scale(${(0.6 + Math.random() * 0.8).toFixed(2)})`;
+    b.style.opacity = (0.35 + Math.random() * 0.65).toFixed(2);
+    setTimeout(() => move(b), d * 1000 * (0.75 + Math.random() * 0.35));
+  };
+  [...amb.children].forEach((b, i) => setTimeout(() => move(b), 150 + i * 350));
+}
+
+Object.assign(actions, {
+  'sig-open'() { const st = app.stage; if (!st) return; st.sigOpen = !st.sigOpen; st.chainOpen = false; renderStage(); },
+  'sig-close'() { if (app.stage) { app.stage.sigOpen = false; renderStage(); } },
+  'sig-send'(el) { sigSend(el.dataset.v); },
+  'chain-open'() { const st = app.stage; if (!st) return; st.chainOpen = !st.chainOpen; st.sigOpen = false; renderStage(); setTimeout(() => { const i = $('#chainQ'); if (i && !st.next) i.focus(); }, 50); },
+  'chain-close'() { if (app.stage) { app.stage.chainOpen = false; renderStage(); } },
+  'chain-pick'(el) { const st = app.stage; if (!st) return; st.next = el.dataset.id; st.chainQ = ''; st.chainTr = null; renderStage(); },
+  'chain-drop'() { const st = app.stage; if (!st) return; st.next = null; if (st.idx > 0) st.idx = 0; renderStage(); },
+  'chain-save'() {
+    const st = app.stage;
+    const t = $('#chainTr');
+    if (!st || !st.next || !t) return;
+    const a = D('songs')[st.songId];
+    const text = t.value.trim();
+    commit([{ op: 'set', path: ['songs', st.songId, 'trans'], value: { ...((a && a.trans) || {}), [st.next]: { title: '', text } } }]);
+    st.chainOpen = false;
+    st.chainTr = null;
+    renderStage();
+    toast('Transition gardée');
+  },
+});
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.id === 'chainTr' && app.stage) { app.stage.chainTr = e.target.value; return; }
+  if (e.target && e.target.id === 'chainQ' && app.stage) {
+    app.stage.chainQ = e.target.value;
+    const pos = e.target.selectionStart;
+    renderStage();
+    const i = $('#chainQ');
+    if (i) { i.focus(); try { i.setSelectionRange(pos, pos); } catch {} }
+  }
+});
+
 /* ================= Démarrage ================= */
 if (PREVIEW) $('#previewBanner').hidden = false;
 applyTheme();
 renderAll();
+warmLights();
 // Lien direct depuis une notification : #s=<morceau>, #e=<date>, #ideas.
 function openFromHash(h) {
   h = decodeURIComponent(String(h || '').replace(/^#/, ''));

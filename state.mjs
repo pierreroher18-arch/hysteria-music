@@ -121,6 +121,21 @@ function notifications(ops, before, next, by) {
   return out.slice(0, 4);
 }
 
+// Signaux de scène : courts messages pour tout le groupe pendant un concert ou une répète.
+const SIGNALS = ['refrain', 'fin', 'solo', 'break', 'plus', 'moins', 'lent', 'vite', 'moi'];
+// Lecture et écriture de l'état « en direct » (morceau en cours + derniers signaux) en un seul blob.
+async function liveUpdate(store, fn) {
+  for (let i = 0; i < 4; i++) {
+    const e = await store.getWithMetadata(LIVE, { type: 'json' });
+    const cur = (e && e.data) || {};
+    const next = fn({ ...cur });
+    next.st = Date.now();
+    const res = e && e.etag ? await store.setJSON(LIVE, next, { onlyIfMatch: e.etag }) : await store.setJSON(LIVE, next, e ? {} : { onlyIfNew: true });
+    if (!res || res.modified !== false) return next;
+    await sleep(30 + Math.random() * 60);
+  }
+  return null;
+}
 const cleanLive = (v) => (v && typeof v === 'object' ? {
   src: String(v.src || '').slice(0, 60),
   id: String(v.id || '').slice(0, 60),
@@ -134,8 +149,21 @@ export default async (req, context) => {
   const store = getStore({ name: 'hysteria', consistency: 'strong' });
   const q = new URL(req.url).searchParams;
 
+  // En direct : avec « wait », on garde la question ouverte jusqu'à 8 s et on répond dès qu'il se passe
+  // quelque chose (changement de morceau, signal). Le relevé interne se fait toutes les 0,35 s.
   if (req.method === 'GET' && q.has('live')) {
-    return json({ live: (await store.get(LIVE, { type: 'json' })) || null });
+    const since = Number(q.get('since')) || 0;
+    const wait = q.has('wait') ? Math.max(0, Math.min(8000, Number(q.get('wait')) || 0)) : 0;
+    const t0 = Date.now();
+    for (;;) {
+      const cur = (await store.get(LIVE, { type: 'json' })) || null;
+      const st = (cur && Number(cur.st)) || 0;
+      if (!wait || st > since || Date.now() - t0 >= wait) {
+        const live = cur && cur.src ? { src: cur.src, id: cur.id, i: cur.i, by: cur.by, k: cur.k, t: cur.t } : null;
+        return json({ live, sigs: (cur && Array.isArray(cur.sigs)) ? cur.sigs : [], st, now: Date.now() });
+      }
+      await sleep(350);
+    }
   }
   if (req.method === 'GET' && q.has('versions')) {
     const id = q.get('versions') || '';
@@ -168,8 +196,16 @@ export default async (req, context) => {
     if (body && body.live) {
       const live = cleanLive(body.live);
       if (!live.src) return json({ error: 'live' }, 400);
-      await store.setJSON(LIVE, live);
-      return json({ ok: true });
+      const out = await liveUpdate(store, (cur) => ({ ...live, sigs: cur.sigs || [] }));
+      return json({ ok: !!out, st: out && out.st });
+    }
+    if (body && body.signal) {
+      const code = String(body.signal.code || '');
+      if (!SIGNALS.includes(code)) return json({ error: 'signal' }, 400);
+      const by = MEMBERS.some((m) => m.id === body.signal.by) ? body.signal.by : '';
+      const id = String(body.signal.id || '').slice(0, 30) || String(Date.now());
+      const out = await liveUpdate(store, (cur) => ({ ...cur, sigs: [...(cur.sigs || []).filter((x) => Date.now() - x.st < 60000), { id, code, by, st: Date.now() }].slice(-10) }));
+      return json({ ok: !!out, st: out && out.st });
     }
     const ops = Array.isArray(body && body.ops) ? body.ops.slice(0, MAX_OPS) : [];
     const by = MEMBERS.some((m) => m.id === body.by) ? body.by : '';
