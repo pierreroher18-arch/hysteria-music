@@ -1,5 +1,6 @@
 // Grille d'accords avec paroles d'un morceau, récupérée à la demande sur Ultimate Guitar
-// (la version « Chords » la mieux notée). Rien n'est enregistré dans les données du groupe.
+// (la version « Chords » la mieux notée), ou sa tablature guitare, basse ou batterie (?kind=tab|bass|drums).
+// Rien n'est enregistré dans les données du groupe.
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const TAB_HOST = /^https:\/\/tabs\.ultimate-guitar\.com\//;
@@ -46,11 +47,13 @@ async function get(url) {
   return r.text();
 }
 
-function pick(results, artist, title) {
+const KINDS = { chords: ['Chords', 300], tab: ['Tabs', 200], bass: ['Bass Tabs', 400], drums: ['Drum Tabs', 700] };
+
+function pick(results, artist, title, type = 'Chords') {
   const a = norm(artist), t = norm(title);
   const a1 = a.split(' ').find((w) => w.length > 2) || a;
   const scored = (Array.isArray(results) ? results : [])
-    .filter((r) => r && r.type === 'Chords' && TAB_HOST.test(r.tab_url || ''))
+    .filter((r) => r && r.type === type && TAB_HOST.test(r.tab_url || ''))
     .map((r) => {
       const rt = norm(r.song_name), ra = norm(r.artist_name);
       const titleOk = rt === t || rt.startsWith(t) || t.startsWith(rt);
@@ -67,12 +70,18 @@ export default async (req) => {
   const p = new URL(req.url).searchParams;
   const title = (p.get('title') || '').trim().slice(0, 150);
   const artist = (p.get('artist') || '').trim().slice(0, 150);
+  const [type, code] = KINDS[p.get('kind')] || KINDS.chords;
   if (!title || !artist) return json({ found: false }, 400, NOSTORE);
 
   try {
-    const search = pageData(storeOf(await get(`https://www.ultimate-guitar.com/search.php?search_type=title&value=${encodeURIComponent(`${artist} ${title}`)}`)));
+    const base = `https://www.ultimate-guitar.com/search.php?search_type=title&value=${encodeURIComponent(`${artist} ${title}`)}`;
+    const search = pageData(storeOf(await get(type === 'Chords' ? base : `${base}&type=${code}`)));
     if (!search) return json({ found: false, error: 'format' }, 502, NOSTORE);
-    const best = pick(search.results, artist, title);
+    let best = pick(search.results, artist, title, type);
+    if (!best && type !== 'Chords') {
+      const all = pageData(storeOf(await get(base)));
+      best = all ? pick(all.results, artist, title, type) : null;
+    }
     if (!best) return json({ found: false }, 200, MISSING);
 
     const d = pageData(storeOf(await get(best.tab_url)));
@@ -92,6 +101,7 @@ export default async (req) => {
       votes: Number(best.votes) || 0,
       url: best.tab_url,
       source: 'Ultimate Guitar',
+      kind: type,
     }, 200, FOUND);
   } catch (e) {
     return json({ found: false, error: e && e.blocked ? 'blocked' : 'source' }, 502, NOSTORE);

@@ -1,5 +1,6 @@
 import { getStore } from '@netlify/blobs';
-import { applyOps, seedState } from '../../public/shared.mjs';
+import { applyOps, seedState, MEMBERS } from '../../public/shared.mjs';
+import { notify } from '../lib/webpush.mjs';
 
 const KEY = 'state-v1';
 const LIVE = 'live-v1'; // morceau en cours en mode scène, pour que les téléphones se suivent
@@ -59,6 +60,67 @@ async function dailyBackup(store, data) {
   } catch {}
 }
 
+/* ----- Historique des grilles : chaque version enregistrée, gardée à part (25 par morceau) ----- */
+const VERS = 'versions/';
+const SAFE = /^[A-Za-z0-9_-]{1,64}$/;
+async function keepVersions(store, ops, before, by) {
+  const ids = new Set(ops.filter((o) => o && Array.isArray(o.path) && o.path[0] === 'songs' && o.path[2] === 'sheet' && o.path.length === 3 && SAFE.test(o.path[1])).map((o) => o.path[1]));
+  for (const id of ids) {
+    try {
+      const prev = ((before.songs || {})[id] || {}).sheet || '';
+      const op = [...ops].reverse().find((o) => o.path[1] === id && o.path[2] === 'sheet');
+      const text = op.op === 'set' && typeof op.value === 'string' ? op.value : '';
+      const list = (await store.get(VERS + id, { type: 'json' })) || [];
+      if (prev && (!list.length || list[0].text !== prev)) list.unshift({ ts: Date.now() - 1, by: '', text: prev });
+      if (!list.length || list[0].text !== text) list.unshift({ ts: Date.now(), by, text });
+      await store.setJSON(VERS + id, list.slice(0, 25));
+    } catch {}
+  }
+}
+
+/* ----- Ce qui mérite une notification ----- */
+const FR_DAY = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
+const whenOf = (ev) => {
+  const [y, m, d] = String(ev.date || '').split('-').map(Number);
+  const day = y ? FR_DAY.format(new Date(Date.UTC(y, m - 1, d))) : '';
+  const t = ev.time ? ` à ${ev.time.replace(':00', ' h').replace(':', ' h ')}` : '';
+  return day + t;
+};
+const kindOf = (ev) => (ev.type === 'concert' ? 'Concert' : ev.type === 'repet' || ev.type === 'repete' ? 'Répète' : 'Date');
+const nameOf = (id) => (MEMBERS.find((m) => m.id === id) || {}).name || '';
+function notifications(ops, before, next, by) {
+  const out = [];
+  const who = nameOf(by);
+  const seen = new Set();
+  for (const o of ops) {
+    if (!o || !Array.isArray(o.path) || o.op !== 'set') continue;
+    const [root, id, f, sub] = o.path;
+    if (root === 'events' && id) {
+      const ev = (next.events || {})[id];
+      const old = (before.events || {})[id];
+      if (!ev || seen.has('e' + id)) continue;
+      const isNew = !old;
+      const moved = old && (old.date !== ev.date || (old.time || '') !== (ev.time || ''));
+      if (!isNew && !moved) continue;
+      seen.add('e' + id);
+      out.push({ cat: 'dates', by, data: { title: isNew ? `${kindOf(ev)} ajoutée` : `${kindOf(ev)} déplacée`, body: `${whenOf(ev)}${ev.place ? ', ' + ev.place : ''}${who ? ` (par ${who})` : ''}`, tag: 'ev-' + id, url: '/#e=' + id } });
+    } else if (root === 'ideas' && id && !f && !(before.ideas || {})[id] && o.value) {
+      out.push({ cat: 'idees', by, data: { title: 'Nouvelle idée de morceau', body: `${who || 'Quelqu’un'} propose « ${o.value.title || ''} »${o.value.artist ? ' de ' + o.value.artist : ''}. À toi de voter !`, tag: 'idea-' + id, url: '/#ideas' } });
+    } else if (root === 'notes' && id && !f && !(before.notes || {})[id] && o.value) {
+      const song = (next.songs || {})[o.value.songId] || {};
+      out.push({ cat: 'reperes', by, data: { title: `Note sur « ${song.title || 'un morceau'} »`, body: `${who ? who + ' : ' : ''}${String(o.value.text || '').slice(0, 120)}`, tag: 'note-' + id, url: '/#s=' + (o.value.songId || '') } });
+    } else if (root === 'songs' && id && f === 'marks' && sub && o.path.length === 4 && !(((before.songs || {})[id] || {}).marks || {})[sub] && o.value) {
+      const song = (next.songs || {})[id] || {};
+      out.push({ cat: 'reperes', by, data: { title: `Repère sur « ${song.title || 'un morceau'} »`, body: `${who ? who + ' : ' : ''}${String(o.value.text || '').slice(0, 120)}`, tag: 'mark-' + id, url: '/#s=' + id } });
+    } else if (root === 'songs' && id && f === 'sheet' && o.path.length === 3 && !seen.has('s' + id)) {
+      seen.add('s' + id);
+      const song = (next.songs || {})[id] || {};
+      out.push({ cat: 'grilles', by, data: { title: `Grille modifiée`, body: `${who || 'Quelqu’un'} a modifié les paroles et accords de « ${song.title || 'un morceau'} »`, tag: 'sheet-' + id, url: '/#s=' + id } });
+    }
+  }
+  return out.slice(0, 4);
+}
+
 const cleanLive = (v) => (v && typeof v === 'object' ? {
   src: String(v.src || '').slice(0, 60),
   id: String(v.id || '').slice(0, 60),
@@ -68,12 +130,16 @@ const cleanLive = (v) => (v && typeof v === 'object' ? {
   t: Number(v.t) || Date.now(),
 } : null);
 
-export default async (req) => {
+export default async (req, context) => {
   const store = getStore({ name: 'hysteria', consistency: 'strong' });
   const q = new URL(req.url).searchParams;
 
   if (req.method === 'GET' && q.has('live')) {
     return json({ live: (await store.get(LIVE, { type: 'json' })) || null });
+  }
+  if (req.method === 'GET' && q.has('versions')) {
+    const id = q.get('versions') || '';
+    return json({ versions: SAFE.test(id) ? ((await store.get(VERS + id, { type: 'json' })) || []) : [] });
   }
   if (req.method === 'GET' && q.has('backups')) {
     const { blobs } = await store.list({ prefix: BACKUP });
@@ -106,6 +172,7 @@ export default async (req) => {
       return json({ ok: true });
     }
     const ops = Array.isArray(body && body.ops) ? body.ops.slice(0, MAX_OPS) : [];
+    const by = MEMBERS.some((m) => m.id === body.by) ? body.by : '';
 
     // Lecture → modification → écriture conditionnelle (si personne n'a écrit entre-temps).
     for (let attempt = 0; attempt < 8; attempt++) {
@@ -114,7 +181,17 @@ export default async (req) => {
       const next = applyOps(entry.data, ops);
       const res = await store.setJSON(KEY, next, { onlyIfMatch: entry.etag });
       if (res.modified) {
-        if (ops.length) await dailyBackup(store, JSON.parse(before));
+        if (ops.length) {
+          const prev = JSON.parse(before);
+          await dailyBackup(store, prev);
+          await keepVersions(store, ops, prev, by);
+          // Notifications : envoyées sans faire attendre la réponse quand la plateforme le permet.
+          const items = notifications(ops, prev, next, by);
+          if (items.length) {
+            const job = notify(store, items, new URL(req.url).origin).catch(() => {});
+            if (context && typeof context.waitUntil === 'function') context.waitUntil(job); else await job;
+          }
+        }
         return json({ rev: res.etag, data: next });
       }
       await sleep(40 + Math.random() * 120 * (attempt + 1));

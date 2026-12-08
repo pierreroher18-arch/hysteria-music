@@ -3,22 +3,30 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#cfd4cb">
+  <meta name="theme-color" content="#07070d">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Hysteria">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <title>Hysteria</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23dfe2da'/%3E%3Cpath d='M16 46V18M48 46V18M16 32h32' stroke='%231d2119' stroke-width='7' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;600;700;800&family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <!--APP-->
+  <div class="amb" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
   <div class="preview-banner" id="previewBanner" hidden>Aperçu : tes modifs restent sur cet appareil, rien n'est partagé avec le groupe.</div>
   <header class="top">
     <div class="brand">
-      <h1 class="wordmark">Hysteria</h1>
+      <h1 class="wordmark" aria-label="Hysteria">hyster<span class="wm-i">i</span>a</h1>
       <div class="top-actions">
+        <button class="bell" id="searchBtn" data-act="open-search" aria-label="Chercher dans l’appli">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg>
+        </button>
         <button class="bell" id="bellBtn" data-act="open-activity" aria-label="Activité du groupe">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
           <span class="bell-n" id="bellN" hidden></span>
@@ -34,20 +42,25 @@
   <div class="playbar" id="playbar" hidden></div>
 
   <nav class="tabs" id="tabs" aria-label="Sections">
+    <span class="tab-lens" aria-hidden="true"></span>
+    <button data-act="tab" data-tab="accueil">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2-5 3 11 3-8 2 2h4"/></svg>
+      <span>Accueil</span>
+    </button>
     <button data-act="tab" data-tab="repertoire">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.2"/><path d="M12 3.5a8.5 8.5 0 0 1 8.5 8.5"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V5.5M9 20V4M13.5 20.2l-2.2-15 2-.3 2.2 15z"/><rect x="16.5" y="4" width="4" height="16" rx="1"/></svg>
       <span>Répertoire</span>
     </button>
     <button data-act="tab" data-tab="setlist">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 5.5h1.5V9M4 9h3"/><path d="M4 15.5c.4-.6 1-.9 1.6-.9.8 0 1.4.5 1.4 1.2 0 1-3 1.7-3 3.2h3"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h12v17H6z"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>
       <span>Setlist</span>
     </button>
     <button data-act="tab" data-tab="planning">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="M12 13.2v3.6M10.2 15h3.6" /></svg>
       <span>Planning</span>
     </button>
     <button data-act="tab" data-tab="matos">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0V8zM12 16v5"/></svg>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6.5" width="17" height="13" rx="1.5"/><circle cx="12" cy="14" r="3.2"/><path d="M6.5 9.5h2M15.5 9.5h2M9 6.5V4.5h6v2"/></svg>
       <span>Matos</span>
     </button>
   </nav>
@@ -61,6 +74,7 @@
   <div class="print-area" id="printArea" aria-hidden="true"></div>
   <div class="confirm" id="confirm" hidden></div>
   <div class="overlay" id="overlay" hidden></div>
+  <div class="countin" id="countin" hidden aria-live="assertive"></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <!--/APP-->
 
