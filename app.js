@@ -453,12 +453,6 @@ setInterval(() => {
       if (tm) tm.textContent = `${Math.floor(kara.t / 60)}:${pad(Math.floor(kara.t % 60))}`;
     }
   }
-  const st = app.stage;
-  if (st && st.scroll) {
-    const s = D('songs')[stageIds()[st.idx]];
-    const map = s && st.lyrics && syncFor(s);
-    if (map) syncHighlight($('#stage'), syncLine(map, st.syncT || 0), false);
-  }
 }, 100);
 
 /* ----- Ce qu'on affiche : notre version, sinon la grille trouvée en ligne, sinon les paroles seules ----- */
@@ -2680,7 +2674,6 @@ function renderStage() {
         <button class="st-btn" data-act="stage-lyrics" aria-pressed="${!!st.lyrics}">Accords et paroles</button>
         ${st.lyrics ? `<button class="st-btn" data-act="sheet-view" data-v="${app.sheetView === 'grid' ? 'full' : 'grid'}" aria-pressed="${app.sheetView === 'grid'}">Grille</button>` : ''}
       </div>
-      ${st.scroll && st.paused && !st.syncT && st.lyrics && syncFor(s) ? '<p class="st-hint">Paroles synchro : touche l’écran quand le morceau commence.</p>' : ''}
       ${st.lyrics ? `<div class="st-lyr">${songSheetBlock(s, true)}</div>` : ''}` : `
       <div>
         <div class="st-kind">Intermède</div>
@@ -2766,7 +2759,21 @@ function renderStage() {
 }
 
 // Défilement automatique : la grille passe en entier sur la durée du morceau (ou son tempo à défaut).
+// Mesures de la fiche : une ligne de paroles ≈ 2 mesures, une ligne d'accords ≈ une mesure par accord.
+function sheetBars(s) {
+  const base = sheetBase(s);
+  if (!base.text) return 0;
+  let bars = 0;
+  cpParse(base.text).forEach((l) => {
+    if (!l.chunks || !l.chunks.length) return;
+    const t = lineText(l);
+    if (isTabLine(t)) { bars += 1; return; }
+    bars += t ? 2 : Math.max(1, l.chunks.filter((c) => c.ch).length);
+  });
+  return bars;
+}
 function scrollDuration(s) {
+  if (s.bpm) { const bars = sheetBars(s); if (bars) return Math.max(45, (bars * 4 * 60) / s.bpm); }
   if (s.duration) return s.duration;
   if (s.sheet && s.bpm) {
     const ours = cpParse(s.sheet).filter((l) => l.chunks && l.chunks.some((c) => c.tx.trim())).length;
@@ -2791,8 +2798,8 @@ function scrollLoop(now) {
   requestAnimationFrame(scrollLoop);
   const b = document.querySelector('#stage .st-body');
   const s = D('songs')[stageIds()[st.idx]];
-  const map = s && st.lyrics && syncFor(s);
-  if (!b || !s || (!map && now < (st.scrollStart || 0))) return;
+  const map = null; // le défilement suit le tempo, sans suivre les paroles une à une
+  if (!b || !s || now < (st.scrollStart || 0)) return;
   if (Math.abs(b.scrollTop - (st.lastSet || 0)) > 3) st.pos = b.scrollTop; // on a fait défiler à la main
   const max = b.scrollHeight - b.clientHeight;
   if (map) {
@@ -6663,6 +6670,327 @@ document.addEventListener('keydown', (e) => {
   const bar = e.target.closest && e.target.closest('.pl-bar');
   if (!bar || !player.el || player.songId !== bar.dataset.scrub) return;
   if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); actions['pl-seek']({ dataset: { v: e.key === 'ArrowRight' ? 5 : -5 } }); }
+});
+
+/* ================= Éditeur texte : les accords au-dessus des paroles, comme sur une feuille ================= */
+const CHORD_EXTRA = /^(\||\|\||-|x\d+|\(x\d+\)|×\d+|N\.?C\.?|%|\/|\.\.\.?)$/i;
+function isPlainChordLine(l) {
+  const toks = String(l || '').trim().split(/\s+/).filter(Boolean);
+  return toks.length > 0 && toks.some((t) => CHORD_TOKEN.test(t)) && toks.every((t) => CHORD_TOKEN.test(t) || CHORD_EXTRA.test(t));
+}
+const isSecLine = (l) => /^\s*\[[^\[\]]{1,40}\]\s*$/.test(l) && !CHORD_TOKEN.test(l.trim().slice(1, -1)) || /^\s*#\s*\S/.test(l);
+// Feuille texte → notre format (accords dans le texte), avec le convertisseur du collage.
+const textToCP = (text) => plainToCP(String(text || '').replace(/^\s*#\s*(.+)$/gm, '[$1]'));
+// Notre format → feuille texte, accords calés au-dessus des mots.
+function cpToText(text, shift = 0) {
+  const out = [];
+  cpParse(text).forEach((l) => {
+    if (l.sec != null) { if (out.length && out[out.length - 1] !== '') out.push(''); out.push(`[${frSection(l.sec)}]`); return; }
+    if (!l.chunks.length) { out.push(''); return; }
+    const names = l.chunks.map((c) => (c.ch ? transposeChord(c.ch, shift) : ''));
+    const txt = l.chunks.map((c) => c.tx).join('');
+    if (!names.some(Boolean)) { out.push(txt.replace(/\s+$/, '')); return; }
+    if (!txt.trim()) { out.push(names.filter(Boolean).join('   ')); return; }
+    let row = '', lyr = '';
+    l.chunks.forEach((c, i) => {
+      const name = names[i];
+      if (name) {
+        const need = row.length ? row.length + 1 : 0;
+        if (lyr.length < need && (!lyr || /\s$/.test(lyr))) lyr = lyr.padEnd(need);
+        row = row.padEnd(Math.max(lyr.length, need)) + name;
+      }
+      lyr += c.tx;
+    });
+    out.push(row.replace(/\s+$/, ''), lyr.replace(/\s+$/, ''));
+  });
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+// Accords d'une ligne d'accords, avec leur colonne.
+function chordCols(line) {
+  const out = [];
+  String(line || '').replace(/\S+/g, (t, i) => { out.push({ col: i, name: t }); return t; });
+  return out;
+}
+function chordRow(list) {
+  let row = '';
+  list.sort((a, b) => a.col - b.col).forEach((c) => { row = row.padEnd(row.length ? Math.max(c.col, row.length + 1) : c.col) + c.name; });
+  return row;
+}
+function txHighlight(text) {
+  return String(text).split('\n').map((l) => {
+    if (isSecLine(l)) return `<span class="h-sec">${esc(l)}</span>`;
+    if (isPlainChordLine(l)) return `<span class="h-ch">${esc(l)}</span>`;
+    if (isTabLine(l.trim())) return `<span class="h-tab">${esc(l)}</span>`;
+    return esc(l);
+  }).join('\n') + '\n ';
+}
+const TX_PARTS = ['Intro', 'Couplet', 'Pré-refrain', 'Refrain', 'Pont', 'Solo', 'Outro'];
+const txKey = (id) => 'hy.txdraft.' + id;
+function txOpen(song) {
+  const shift = Math.max(-11, Math.min(11, Number(song.shift) || 0));
+  const base = sheetBase(song);
+  const src = song.sheet || base.text || '';
+  const text = src.trim() ? cpToText(src, shift) : '[Couplet 1]\n';
+  const d = LS.get(txKey(song.id), null);
+  app.tx = { id: song.id, shift, orig: text, hist: [], mode: 'edit', menu: false, versions: null, draft: d && d.text && d.text !== text ? d : null };
+  kara.id = null;
+  app.chordPop = null;
+  txChanged.last = text; txChanged.pending = false;
+  txRender(text);
+  setTimeout(() => { const ta = $('#txArea'); if (ta) { ta.focus({ preventScroll: true }); ta.setSelectionRange(0, 0); } }, 60);
+}
+function txEl() {
+  let el = document.getElementById('txed');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'txed';
+    el.className = 'txed';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', 'Modifier les accords et paroles');
+    document.body.appendChild(el);
+    el.addEventListener('input', (e) => { if (e.target.id === 'txArea') txChanged(true); });
+    el.addEventListener('scroll', (e) => { if (e.target.id === 'txArea') { const hl = $('#txHl'); if (hl) { hl.scrollTop = e.target.scrollTop; hl.scrollLeft = e.target.scrollLeft; } } }, true);
+    el.addEventListener('keydown', (e) => {
+      const k = e.key.toLowerCase();
+      if (k === 'escape') { e.preventDefault(); e.stopPropagation(); if (!$('#confirm').hidden && askConfirm.cancel) { askConfirm.cancel(); return; } if (app.tx && app.tx.menu) { app.tx.menu = false; txRender(); return; } actions['tx-close'](); }
+      else if ((e.ctrlKey || e.metaKey) && k === 's') { e.preventDefault(); e.stopPropagation(); actions['tx-save'](); }
+      else if (e.key === 'Tab' && e.target.id === 'txArea') { e.preventDefault(); txReplace(e.target.selectionStart, e.target.selectionEnd, '  '); }
+    }, true);
+  }
+  return el;
+}
+function txChordsUsed(text) {
+  const seen = [];
+  String(text).split('\n').forEach((l) => { if (isPlainChordLine(l)) chordCols(l).forEach((c) => { if (CHORD_TOKEN.test(c.name) && !seen.includes(c.name)) seen.push(c.name); }); });
+  return seen;
+}
+function txRender(text) {
+  const tx = app.tx;
+  const el = txEl();
+  if (!tx) { el.hidden = true; el.innerHTML = ''; document.body.style.overflow = app.sheet ? 'hidden' : ''; return; }
+  const song = D('songs')[tx.id];
+  if (!song) { app.tx = null; txRender(); return; }
+  const ta = $('#txArea');
+  const value = text != null ? text : ta ? ta.value : tx.orig;
+  const sel = ta ? [ta.selectionStart, ta.selectionEnd, ta.scrollTop, ta.scrollLeft] : null;
+  const used = txChordsUsed(value);
+  const common = ['C', 'D', 'E', 'F', 'G', 'A', 'B', 'Am', 'Dm', 'Em'].filter((c) => !used.includes(c));
+  const dirty = value !== tx.orig;
+  el.innerHTML = `
+    <header class="tx-top">
+      <button class="tx-x" data-act="tx-close" aria-label="Fermer">${ICON.close}</button>
+      <div class="tx-title"><b>${esc(song.title)}</b><small id="txState">${dirty ? 'Pas encore enregistré' : 'À jour'}</small></div>
+      <div class="seg sm tx-mode" role="group" aria-label="Affichage"><button data-act="tx-mode" data-v="edit" aria-pressed="${tx.mode === 'edit'}">Écrire</button><button data-act="tx-mode" data-v="preview" aria-pressed="${tx.mode === 'preview'}">Aperçu</button></div>
+      <button class="tx-icon" data-act="tx-undo" aria-label="Annuler la dernière modification" ${tx.hist.length ? '' : 'disabled'}><svg viewBox="0 0 24 24"><path d="M9 7L4.5 11.5 9 16"/><path d="M5 11.5h9a5.5 5.5 0 0 1 0 11h-2"/></svg></button>
+      <button class="tx-icon" data-act="tx-menu" aria-expanded="${tx.menu}" aria-label="Plus d’options">${ED_IC.more}</button>
+      <button class="btn primary small" data-act="tx-save">Enregistrer</button>
+    </header>
+    ${tx.draft ? `<div class="tx-banner"><span>Brouillon non enregistré du ${esc(fmtShort.format(new Date(tx.draft.ts)))}</span><button class="btn small" data-act="tx-draft-take">Reprendre</button><button class="btn small ghost" data-act="tx-draft-drop">Ignorer</button></div>` : ''}
+    ${tx.menu ? `<div class="tx-menu" role="menu">
+      <div class="tx-mrow"><span>Transposer les accords</span><button class="btn small" data-act="tx-transpose" data-v="-1">− ½ ton</button><button class="btn small" data-act="tx-transpose" data-v="1">+ ½ ton</button></div>
+      <button class="tx-mi" data-act="tx-hist">Versions précédentes</button>
+      ${tx.versions ? `<ul class="tx-vers">${tx.versions === 'loading' ? '<li class="hint">Chargement…</li>' : tx.versions.length ? tx.versions.map((v, i) => `<li><button data-act="tx-hist-take" data-i="${i}"><b>${esc(memberName(v.by) || 'Avant')}</b><small>${esc(fmtShort.format(new Date(v.ts)))} · ${pad(new Date(v.ts).getHours())} h ${pad(new Date(v.ts).getMinutes())}</small></button></li>`).join('') : '<li class="hint">Pas encore d’autre version.</li>'}</ul>` : ''}
+      <button class="tx-mi" data-act="tx-reset">Repartir de la grille trouvée en ligne</button>
+      ${song.sheet ? '<button class="tx-mi danger" data-act="tx-erase">Effacer notre version</button>' : ''}
+    </div>` : ''}
+    <div class="tx-tools">
+      <div class="tx-row"><span class="tx-lab">Partie</span>${TX_PARTS.map((p) => `<button class="tchip" data-act="tx-part" data-v="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+      <div class="tx-row"><span class="tx-lab">Accord</span>${[...used, ...common].map((c) => `<button class="tchip chd" data-act="tx-chord" data-v="${esc(c)}">${esc(c)}</button>`).join('')}<input class="tx-other" id="txOther" placeholder="Autre…" maxlength="12" aria-label="Autre accord" autocapitalize="characters" autocomplete="off"></div>
+    </div>
+    <p class="tx-help">Les accords s’écrivent sur la ligne au-dessus des paroles, calés avec des espaces. Pose le curseur sur un mot et touche un accord pour le placer.</p>
+    <div class="tx-body ${tx.mode === 'preview' ? 'show-prev' : 'show-edit'}">
+      <div class="tx-wrap"><pre class="tx-hl" id="txHl" aria-hidden="true">${txHighlight(value)}</pre><textarea class="tx-area" id="txArea" spellcheck="false" autocomplete="off" autocorrect="off" wrap="off" aria-label="Accords et paroles">${esc(value)}</textarea></div>
+      <div class="tx-prev" id="txPrev" aria-label="Aperçu">${txPreview(value, song)}</div>
+    </div>`;
+  el.hidden = false;
+  document.body.style.overflow = 'hidden';
+  const na = $('#txArea');
+  if (na && sel) { try { na.setSelectionRange(sel[0], sel[1]); } catch {} na.scrollTop = sel[2]; na.scrollLeft = sel[3]; const hl = $('#txHl'); hl.scrollTop = sel[2]; hl.scrollLeft = sel[3]; }
+}
+function txPreview(value, song) {
+  const lines = cpParse(textToCP(value));
+  const fake = { id: '__tx', title: song.title, secColors: song.secColors || {} };
+  return lines.length ? `<div class="cp">${partsHtml(fake, lines, 0, { view: 'full', song: fake, inst: 'guitare' })}</div>` : '<p class="empty-note">Rien à afficher pour l’instant.</p>';
+}
+// Après une frappe : coloration, aperçu, brouillon gardé sur l'appareil.
+function txChanged(typing) {
+  const tx = app.tx;
+  const ta = $('#txArea');
+  if (!tx || !ta) return;
+  if (typing) {
+    clearTimeout(txChanged.snap);
+    if (!txChanged.pending) { tx.hist.push({ v: txChanged.last != null ? txChanged.last : tx.orig, c: ta.selectionStart }); txChanged.pending = true; }
+    txChanged.snap = setTimeout(() => { txChanged.pending = false; }, 900);
+  }
+  txChanged.last = ta.value;
+  $('#txHl').innerHTML = txHighlight(ta.value);
+  const st = $('#txState');
+  if (st) st.textContent = ta.value !== tx.orig ? 'Pas encore enregistré' : 'À jour';
+  const u = document.querySelector('[data-act="tx-undo"]');
+  if (u) u.disabled = !tx.hist.length;
+  clearTimeout(txChanged.prev);
+  txChanged.prev = setTimeout(() => { const p = $('#txPrev'); const song = D('songs')[tx.id]; if (p && song && app.tx) p.innerHTML = txPreview(ta.value, song); }, 160);
+  clearTimeout(txChanged.draft);
+  txChanged.draft = setTimeout(() => { if (!app.tx || app.tx.draft) return; if (ta.value !== tx.orig) LS.set(txKey(tx.id), { text: ta.value, ts: Date.now() }); else LS.del(txKey(tx.id)); }, 500);
+}
+// Remplace un morceau du texte (pour les boutons), en gardant de quoi annuler.
+function txSet(value, caret) {
+  const tx = app.tx;
+  const ta = $('#txArea');
+  if (!tx || !ta) return;
+  tx.hist.push({ v: ta.value, c: ta.selectionStart });
+  if (tx.hist.length > 80) tx.hist.shift();
+  clearTimeout(txChanged.snap); txChanged.pending = false;
+  ta.value = value;
+  txChanged.last = value;
+  ta.focus({ preventScroll: true });
+  if (caret != null) ta.setSelectionRange(caret, caret);
+  txChanged(false);
+}
+function txReplace(a, b, str) {
+  const ta = $('#txArea');
+  txSet(ta.value.slice(0, a) + str + ta.value.slice(b), a + str.length);
+}
+function txCaret() {
+  const ta = $('#txArea');
+  const v = ta.value;
+  const pos = ta.selectionStart;
+  const lines = v.split('\n');
+  const idx = v.slice(0, pos).split('\n').length - 1;
+  const col = pos - (v.lastIndexOf('\n', pos - 1) + 1);
+  return { ta, v, pos, lines, idx, col };
+}
+const lineStart = (lines, i) => lines.slice(0, i).reduce((t, l) => t + l.length + 1, 0);
+function txInsertChord(name) {
+  name = String(name || '').trim();
+  if (!name || !app.tx) return;
+  const { lines, idx, col: col0 } = txCaret();
+  const here = lines[idx] || '';
+  let col = col0;
+  let target = idx; // ligne d'accords à modifier
+  let caretLine = idx;
+  if (!isPlainChordLine(here) && here.trim() && !isSecLine(here)) {
+    // Sur une ligne de paroles : l'accord va au début du mot, sur la ligne au-dessus.
+    col = Math.min(col, here.length);
+    if (col < here.length && /\s/.test(here[col]) && !(col > 0 && /\S/.test(here[col - 1]))) { while (col < here.length && /\s/.test(here[col])) col++; }
+    while (col > 0 && /\S/.test(here[col - 1])) col--;
+    if (idx > 0 && isPlainChordLine(lines[idx - 1])) target = idx - 1;
+    else { lines.splice(idx, 0, ''); target = idx; caretLine = idx + 1; }
+  } else if (!isPlainChordLine(here) && (here.trim() || isSecLine(here))) {
+    lines.splice(idx + 1, 0, '');
+    target = idx + 1; caretLine = idx + 1; col = 0;
+  }
+  const list = chordCols(lines[target]).filter((c) => c.col !== col);
+  list.push({ col, name });
+  lines[target] = chordRow(list);
+  const v = lines.join('\n');
+  txSet(v, lineStart(lines, caretLine) + Math.min(col0, (lines[caretLine] || '').length));
+}
+function txInsertPart(name) {
+  if (!app.tx) return;
+  const { lines, idx } = txCaret();
+  let label = name;
+  if (name === 'Couplet') {
+    const n = lines.filter((l) => /^\s*\[Couplet\s*\d*\]\s*$/i.test(l)).length;
+    label = `Couplet ${n + 1}`;
+  }
+  // La partie se pose au-dessus de la ligne d'accords qui précède éventuellement la ligne courante.
+  let at = idx;
+  if (at > 0 && isPlainChordLine(lines[at - 1]) && !isPlainChordLine(lines[at])) at--;
+  const add = [`[${label}]`];
+  if (at > 0 && lines[at - 1].trim()) add.unshift('');
+  lines.splice(at, 0, ...add);
+  txSet(lines.join('\n'), lineStart(lines, at + add.length));
+}
+function txTranspose(n) {
+  const ta = $('#txArea');
+  const v = ta.value.split('\n').map((l) => (isPlainChordLine(l) ? chordRow(chordCols(l).map((c) => ({ col: c.col, name: CHORD_TOKEN.test(c.name) ? transposeChord(c.name.replace(/[()]/g, ''), n) : c.name }))) : l)).join('\n');
+  txSet(v, ta.selectionStart);
+}
+function txCloseNow() {
+  if (app.tx) LS.del(txKey(app.tx.id));
+  app.tx = null;
+  txRender();
+  renderSheet();
+}
+Object.assign(actions, {
+  'ed-open'() { const s = D('songs')[app.sheet && app.sheet.id]; if (s) txOpen(s); },
+  async 'tx-close'() {
+    const ta = $('#txArea');
+    if (app.tx && ta && ta.value !== app.tx.orig && !(await askConfirm('Fermer sans enregistrer ? Tes changements seront perdus.', 'Fermer'))) return;
+    txCloseNow();
+  },
+  'tx-save'() {
+    const tx = app.tx;
+    const ta = $('#txArea');
+    const song = tx && D('songs')[tx.id];
+    if (!song || !ta) return;
+    if (ta.value === tx.orig && song.sheet) { txCloseNow(); return; }
+    const text = ta.value.trim() ? cpSerialize(cpShift(cpParse(textToCP(ta.value)), -tx.shift)) : '';
+    commit([{ op: 'set', path: ['songs', song.id, 'sheet'], value: text }, ...logOps(`a modifié les accords et paroles de « ${song.title} »`, 'sheet:' + song.id)]);
+    txCloseNow();
+    toast('Accords et paroles enregistrés');
+  },
+  'tx-mode'(el) { app.tx.mode = el.dataset.v === 'preview' ? 'preview' : 'edit'; txRender(); },
+  'tx-menu'() { app.tx.menu = !app.tx.menu; txRender(); },
+  'tx-undo'() {
+    const tx = app.tx;
+    const ta = $('#txArea');
+    const h = tx && tx.hist.pop();
+    if (!h || !ta) return;
+    ta.value = h.v;
+    txChanged.last = h.v; txChanged.pending = false;
+    ta.focus({ preventScroll: true });
+    try { ta.setSelectionRange(h.c, h.c); } catch {}
+    txChanged(false);
+  },
+  'tx-chord'(el) { txInsertChord(el.dataset.v); },
+  'tx-part'(el) { txInsertPart(el.dataset.v); },
+  'tx-transpose'(el) { txTranspose(Number(el.dataset.v)); },
+  async 'tx-hist'() {
+    const tx = app.tx;
+    tx.versions = 'loading'; txRender();
+    try { const j = await (await fetch(API + '?versions=' + encodeURIComponent(tx.id), { headers: headers() })).json(); if (app.tx === tx) tx.versions = j.versions || []; }
+    catch { if (app.tx === tx) tx.versions = []; }
+    if (app.tx === tx) txRender();
+  },
+  'tx-hist-take'(el) {
+    const tx = app.tx;
+    const v = Array.isArray(tx.versions) && tx.versions[Number(el.dataset.i)];
+    if (!v) return;
+    tx.menu = false;
+    txRender();
+    txSet(v.text ? cpToText(v.text, tx.shift) : '', 0);
+    toast('Version reprise : enregistre pour la garder');
+  },
+  'tx-reset'() {
+    const tx = app.tx;
+    const song = D('songs')[tx.id];
+    const base = sheetBase({ ...song, sheet: '' });
+    if (!base.text) { toast('Rien trouvé en ligne pour ce morceau'); return; }
+    tx.menu = false;
+    txRender();
+    txSet(cpToText(base.text, tx.shift), 0);
+  },
+  async 'tx-erase'() {
+    const tx = app.tx;
+    const song = D('songs')[tx.id];
+    if (!song || !(await askConfirm('Effacer votre version ? La fiche reprendra celle trouvée en ligne.', 'Effacer'))) return;
+    commit([{ op: 'set', path: ['songs', song.id, 'sheet'], value: '' }, ...logOps(`a effacé la grille du groupe de « ${song.title} »`, 'sheet:' + song.id)]);
+    txCloseNow();
+  },
+  'tx-draft-take'() { const tx = app.tx; const d = tx.draft; tx.draft = null; txRender(); txSet(d.text, 0); },
+  'tx-draft-drop'() { const tx = app.tx; tx.draft = null; LS.del(txKey(tx.id)); txRender(); },
+});
+// « Autre… » : on tape un accord et Entrée le place.
+document.addEventListener('keydown', (e) => {
+  if (e.target && e.target.id === 'txOther' && e.key === 'Enter') {
+    e.preventDefault();
+    const v = e.target.value.trim();
+    if (!CHORD_TOKEN.test(v)) { toast('Accord non reconnu (ex. Am, F#m7, Bb/D)'); return; }
+    e.target.value = '';
+    txInsertChord(v);
+  }
 });
 
 /* ================= Démarrage ================= */
